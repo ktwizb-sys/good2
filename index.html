@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>슈팅 게임</title>
+<style>
+  body { margin:0; background:#000; overflow:hidden; touch-action:none; font-family:sans-serif; }
+  canvas { display:block; margin:0 auto; background:linear-gradient(#0a0a2a,#000); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+function resize() {
+  cv.width = Math.min(innerWidth, 480);
+  cv.height = innerHeight;
+}
+resize();
+addEventListener('resize', resize);
+
+// ===== 게임 상태 =====
+let player, bullets, enemies, eBullets, particles, score, lives, frame;
+let state = 'title'; // title, play, over
+let best = +localStorage.getItem('shooterBest') || 0;
+const keys = {};
+let pointer = null;
+
+const stars = Array.from({ length: 80 }, () => ({
+  x: Math.random() * 480,
+  y: Math.random() * innerHeight,
+  s: Math.random() * 2 + 0.5
+}));
+
+function init() {
+  player = { x: cv.width / 2, y: cv.height - 100, r: 15, speed: 6, cool: 0, inv: 0 };
+  bullets = []; enemies = []; eBullets = []; particles = [];
+  score = 0; lives = 3; frame = 0;
+  state = 'play';
+}
+
+// ===== 입력 처리 =====
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (state !== 'play' && (e.code === 'Space' || e.code === 'Enter')) init();
+});
+addEventListener('keyup', e => keys[e.code] = false);
+
+function pos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+cv.addEventListener('pointerdown', e => {
+  if (state !== 'play') { init(); return; }
+  pointer = pos(e);
+});
+cv.addEventListener('pointermove', e => {
+  if (pointer || e.pointerType === 'mouse') pointer = pos(e);
+});
+cv.addEventListener('pointerup', () => pointer = null);
+cv.addEventListener('pointerleave', () => pointer = null);
+
+// ===== 유틸 =====
+const level = () => 1 + Math.floor(score / 300);
+const hit = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < a.r + b.r;
+
+function explode(x, y, color, n = 15) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = Math.random() * 4 + 1;
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 30, color });
+  }
+}
+
+// ===== 업데이트 =====
+function update() {
+  frame++;
+  const lv = level();
+
+  // 플레이어 이동
+  if (keys.ArrowLeft || keys.KeyA) player.x -= player.speed;
+  if (keys.ArrowRight || keys.KeyD) player.x += player.speed;
+  if (keys.ArrowUp || keys.KeyW) player.y -= player.speed;
+  if (keys.ArrowDown || keys.KeyS) player.y += player.speed;
+  if (pointer) {
+    // 손가락에 가리지 않도록 조금 위쪽으로 따라감
+    player.x += (pointer.x - player.x) * 0.25;
+    player.y += (pointer.y - 70 - player.y) * 0.25;
+  }
+  player.x = Math.max(player.r, Math.min(cv.width - player.r, player.x));
+  player.y = Math.max(player.r, Math.min(cv.height - player.r, player.y));
+  if (player.inv > 0) player.inv--;
+
+  // 자동 발사
+  if (--player.cool <= 0) {
+    bullets.push({ x: player.x, y: player.y - 20, vx: 0, vy: -10, r: 4 });
+    if (lv >= 3) {
+      bullets.push({ x: player.x, y: player.y - 15, vx: -2, vy: -9, r: 4 });
+      bullets.push({ x: player.x, y: player.y - 15, vx: 2, vy: -9, r: 4 });
+    }
+    player.cool = lv >= 2 ? 6 : 9;
+  }
+
+  // 적 생성
+  if (frame % Math.max(12, 50 - lv * 4) === 0) {
+    const big = Math.random() < 0.2;
+    enemies.push({
+      x: Math.random() * (cv.width - 40) + 20,
+      y: -30,
+      r: big ? 25 : 15,
+      vy: (big ? 1 : 2) + Math.random() + lv * 0.3,
+      hp: big ? 5 : 1,
+      maxHp: big ? 5 : 1,
+      color: big ? '#f80' : '#f33',
+      points: big ? 50 : 10
+    });
+  }
+
+  // 플레이어 총알
+  bullets.forEach(b => { b.x += b.vx; b.y += b.vy; });
+  bullets = bullets.filter(b => b.y > -10 && b.x > -10 && b.x < cv.width + 10);
+
+  // 적 이동 및 발사
+  enemies.forEach(e => {
+    e.y += e.vy;
+    if (Math.random() < 0.004 * lv && e.y < player.y - 50) {
+      const a = Math.atan2(player.y - e.y, player.x - e.x);
+      eBullets.push({ x: e.x, y: e.y, vx: Math.cos(a) * 4, vy: Math.sin(a) * 4, r: 5 });
+    }
+  });
+
+  // 총알-적 충돌
+  for (const e of enemies) {
+    for (const b of bullets) {
+      if (!b.dead && !e.dead && hit(b, e)) {
+        b.dead = true;
+        if (--e.hp <= 0) {
+          e.dead = true;
+          score += e.points;
+          explode(e.x, e.y, e.color, e.r > 20 ? 30 : 15);
+        }
+      }
+    }
+  }
+  bullets = bullets.filter(b => !b.dead);
+
+  // 적 총알 이동
+  eBullets.forEach(b => { b.x += b.vx; b.y += b.vy; });
+  eBullets = eBullets.filter(b => !b.dead && b.y < cv.height + 10 && b.y > -10 && b.x > -10 && b.x < cv.width + 10);
+
+  // 플레이어 피격
+  if (player.inv === 0) {
+    for (const e of enemies) {
+      if (!e.dead && hit(e, player)) { e.dead = true; damage(); break; }
+    }
+    for (const b of eBullets) {
+      if (hit(b, player)) { b.dead = true; damage(); break; }
+    }
+  }
+  enemies = enemies.filter(e => !e.dead && e.y < cv.height + 40);
+
+  // 파티클
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+  particles = particles.filter(p => p.life > 0);
+}
+
+function damage() {
+  lives--;
+  player.inv = 90;
+  explode(player.x, player.y, '#0ff', 25);
+  if (lives <= 0) {
+    state = 'over';
+    if (score > best) {
+      best = score;
+      localStorage.setItem('shooterBest', best);
+    }
+  }
+}
+
+// ===== 그리기 =====
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+
+  // 별 배경
+  ctx.fillStyle = '#fff';
+  stars.forEach(s => {
+    s.y += s.s;
+    if (s.y > cv.height) { s.y = 0; s.x = Math.random() * cv.width; }
+    ctx.fillRect(s.x, s.y, s.s, s.s);
+  });
+
+  if (state === 'title') {
+    text('🚀 슈팅 게임', cv.height / 2 - 60, 36, '#0ff');
+    text('PC: 방향키/WASD로 이동', cv.height / 2, 16);
+    text('모바일: 화면을 드래그해서 이동', cv.height / 2 + 25, 16);
+    text('탭하거나 스페이스바를 눌러 시작', cv.height / 2 + 80, 18, '#ff0');
+    text('최고 점수: ' + best, cv.height / 2 + 120, 16, '#aaa');
+    return;
+  }
+
+  // 플레이어 (피격 후 깜빡임)
+  if (state === 'play' && (player.inv === 0 || Math.floor(frame / 5) % 2)) {
+    ctx.fillStyle = '#0ff';
+    ctx.beginPath();
+    ctx.moveTo(player.x, player.y - 20);
+    ctx.lineTo(player.x - 15, player.y + 15);
+    ctx.lineTo(player.x, player.y + 8);
+    ctx.lineTo(player.x + 15, player.y + 15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#f90';
+    ctx.fillRect(player.x - 3, player.y + 10, 6, 6 + Math.random() * 6); // 엔진 불꽃
+  }
+
+  // 플레이어 총알
+  ctx.fillStyle = '#ff0';
+  bullets.forEach(b => ctx.fillRect(b.x - 2, b.y - 8, 4, 12));
+
+  // 적
+  enemies.forEach(e => {
+    ctx.fillStyle = e.color;
+    ctx.beginPath();
+    ctx.moveTo(e.x, e.y + e.r);
+    ctx.lineTo(e.x - e.r, e.y - e.r);
+    ctx.lineTo(e.x + e.r, e.y - e.r);
+    ctx.closePath();
+    ctx.fill();
+    if (e.maxHp > 1) { // 체력 바
+      ctx.fillStyle = '#333';
+      ctx.fillRect(e.x - e.r, e.y - e.r - 8, e.r * 2, 4);
+      ctx.fillStyle = '#0f0';
+      ctx.fillRect(e.x - e.r, e.y - e.r - 8, e.r * 2 * e.hp / e.maxHp, 4);
+    }
+  });
+
+  // 적 총알
+  ctx.fillStyle = '#f0f';
+  eBullets.forEach(b => {
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 파티클
+  particles.forEach(p => {
+    ctx.globalAlpha = p.life / 30;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x, p.y, 3, 3);
+  });
+  ctx.globalAlpha = 1;
+
+  // HUD
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('점수: ' + score, 10, 30);
+  ctx.fillText('레벨: ' + level(), 10, 55);
+  ctx.textAlign = 'right';
+  ctx.fillText('❤️'.repeat(Math.max(0, lives)), cv.width - 10, 30);
+
+  if (state === 'over') {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    text('GAME OVER', cv.height / 2 - 40, 40, '#f33');
+    text('점수: ' + score, cv.height / 2 + 10, 22);
+    text('최고 점수: ' + best, cv.height / 2 + 40, 18, '#aaa');
+    text('탭하거나 스페이스바로 재시작', cv.height / 2 + 90, 18, '#ff0');
+  }
+}
+
+function text(str, y, size = 20, color = '#fff') {
+  ctx.fillStyle = color;
+  ctx.font = `bold ${size}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.fillText(str, cv.width / 2, y);
+}
+
+// ===== 메인 루프 =====
+function loop() {
+  if (state === 'play') update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
